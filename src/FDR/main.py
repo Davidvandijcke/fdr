@@ -71,6 +71,11 @@ class FDR():
         level. By default this follows legacy_jump_projection for replay.
         SURE selects parameters using the original grid coordinates by default.
 
+    legacy_empty_cell_offset : bool, optional
+        Reproduce the historical nearest-observation lookup for empty cells.
+        By default this follows legacy_jump_projection for replay. The standard
+        lookup measures distances from each empty cell center.
+
     Example 
     -------
 
@@ -93,7 +98,8 @@ class FDR():
                  lmbda : float=1, nu : float=0.01, iter : int=1000, tol : float=5e-5, rectangle : bool=False, 
                  image : bool=False, resolution : float=None, grid_n : np.array=None,
                  scaled=True, scripted=False, average=False, CI=True, alpha=0.05, num_cpus=1, num_gpus=1,
-                 legacy_jump_projection=False, step_safety=1.0, fused_intervals=False, legacy_label_offset=None) -> None:
+                 legacy_jump_projection=False, step_safety=1.0, fused_intervals=False, legacy_label_offset=None,
+                 legacy_empty_cell_offset=None) -> None:
 
         self.device = setDevice()
         torch.set_grad_enabled(False)
@@ -133,6 +139,7 @@ class FDR():
         self.scaled = scaled
         self.legacy_jump_projection = legacy_jump_projection
         self.legacy_label_offset = legacy_jump_projection if legacy_label_offset is None else legacy_label_offset
+        self.legacy_empty_cell_offset = legacy_jump_projection if legacy_empty_cell_offset is None else legacy_empty_cell_offset
         self.step_safety = step_safety
         self.fused_intervals = fused_intervals
         
@@ -213,34 +220,33 @@ class FDR():
         indices = np.array(indices).T
 
         # Create a count array to store the number of data points in each cell
-        counts = np.zeros_like(grid_y)
+        counts = np.zeros(grid_x.shape[:-1], dtype=int)
 
         # Initialize grid_x_og with empty lists
         for index in np.ndindex(grid_x_og.shape):
             grid_x_og[index] = []
         
-        # Iterate through the data points and accumulate their values in grid_y and grid_x_og
         for i, index_tuple in enumerate(indices):
             index = tuple(index_tuple)
-            if np.all(index < grid_y.shape):
-                grid_y[index] += Y[i]
-                counts[index] += 1
-                grid_x_og[index].append(X[i]) # TODO: needs to be X_raw
-        
-        # Divide the grid_y by the counts to get the average values
-        grid_y = np.divide(grid_y, counts, where=counts != 0)
+            grid_y[index] += Y[i]
+            counts[index] += 1
+            grid_x_og[index].append(X[i])
 
-        # Find the closest data point for empty grid cells
-        empty_cells = np.where(counts == 0)
-        empty_cell_coordinates = np.vstack([empty_cells[i] for i in range(X.shape[1])]).T * self.resolution
-        if empty_cell_coordinates.size > 0:
-            tree = cKDTree(X + self.resolution / 2) # get centerpoints of hypervoxels
-            _, closest_indices = tree.query(empty_cell_coordinates, k=1)
-            closest_Y_values = Y[closest_indices]
+        divisor = counts if Y.ndim == 1 else counts[..., None]
+        np.divide(grid_y, divisor, out=grid_y, where=divisor != 0)
 
-            # Assign the closest data point values to the empty grid cells
-            grid_y[empty_cells] = closest_Y_values
-        
+        empty = np.nonzero(counts == 0)
+        if empty[0].size:
+            corners = grid_x[empty]
+            if getattr(self, "legacy_empty_cell_offset", True):
+                tree = cKDTree(X + self.resolution / 2)
+                query = corners
+            else:
+                tree = cKDTree(X)
+                query = corners + self.resolution / 2
+            nearest = tree.query(query, k=1)[1]
+            grid_y[empty] = Y[nearest]
+
         # add an extra "channel" dimension if we have a scalar outcome
         if Y.ndim == 1:
             grid_y = grid_y.reshape(grid_y.shape + (1,))
@@ -494,7 +500,8 @@ class FDR():
             pick_nu = self.pick_nu, scaled = self.scaled, scripted = self.scripted, rectangle = self.rectangle, average=self.average, CI=False, 
             grid_n = self.grid_n, legacy_jump_projection=getattr(self, "legacy_jump_projection", True),
             step_safety=getattr(self, "step_safety", 1.0), fused_intervals=getattr(self, "fused_intervals", False),
-            legacy_label_offset=getattr(self, "legacy_label_offset", True))
+            legacy_label_offset=getattr(self, "legacy_label_offset", True),
+            legacy_empty_cell_offset=getattr(self, "legacy_empty_cell_offset", True))
 
         self.u_cs = model.run()['u']
 
@@ -506,7 +513,8 @@ class FDR():
             pick_nu = self.pick_nu, scaled = self.scaled, scripted = self.scripted, rectangle = self.rectangle, average=self.average, CI=False,
             grid_n = self.grid_n, legacy_jump_projection=getattr(self, "legacy_jump_projection", True),
             step_safety=getattr(self, "step_safety", 1.0), fused_intervals=getattr(self, "fused_intervals", False),
-            legacy_label_offset=getattr(self, "legacy_label_offset", True))
+            legacy_label_offset=getattr(self, "legacy_label_offset", True),
+            legacy_empty_cell_offset=getattr(self, "legacy_empty_cell_offset", True))
 
 
         grid_x_reshaped = model.grid_x.reshape(-1, model.grid_x.shape[-1])[:,::-1]
@@ -608,7 +616,8 @@ class FDR():
                     pick_nu = model.pick_nu, scaled = model.scaled, scripted = model.scripted, rectangle = model.rectangle, average=model.average, CI=False, 
                     grid_n = model.grid_n, legacy_jump_projection=getattr(model, "legacy_jump_projection", True),
                     step_safety=getattr(model, "step_safety", 1.0), fused_intervals=getattr(model, "fused_intervals", False),
-                    legacy_label_offset=getattr(model, "legacy_label_offset", True))
+                    legacy_label_offset=getattr(model, "legacy_label_offset", True),
+                    legacy_empty_cell_offset=getattr(model, "legacy_empty_cell_offset", True))
                 results = model_temp.run()
                 print(f"Done with trial {s}")
                 res[j,...] = results['u'] 
