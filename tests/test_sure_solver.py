@@ -44,10 +44,13 @@ def test_local_search_and_ray_worker_on_cpu(monkeypatch):
             model.level,model.grid_y,.003,2)
     first = tune_func(*args,probe_seed=31)["score"]
     assert first == tune_func(*args,probe_seed=31)["score"]
+    assert first == tune_func(*args,probe_seed=31,legacy_label_offset=True)["score"]
+    assert first != pytest.approx(tune_func(*args,probe_seed=31,legacy_label_offset=False)["score"])
 
 
 @pytest.mark.parametrize("offset", [False, True])
-def test_model_readout_passed_to_local_and_ray_sure(offset, monkeypatch):
+@pytest.mark.parametrize("corrected_tuning", [False, True])
+def test_local_and_ray_tuning_coordinates_independent_of_reporting(offset, corrected_tuning, monkeypatch):
     import importlib
     api = importlib.import_module("FDR.SURE")
     monkeypatch.setattr("FDR.main.setDevice", lambda: torch.device("cpu"))
@@ -56,9 +59,11 @@ def test_model_readout_passed_to_local_and_ray_sure(offset, monkeypatch):
     x = np.linspace(0, 1, 49)
     model = FDR(x*x, x, level=6, iter=25, resolution=.125, CI=False, legacy_label_offset=offset)
     settings = dict(R=2, probe_seed=31, lmbda_min=4., lmbda_max=4., nu_min=.01, nu_max=.01)
+    if corrected_tuning:
+        settings["corrected_predictions"] = True
     expected = tune_func({"lmbda": 4., "nu": .01}, model.tol, .01, model.grid_y,
                          model.iter, model.level, model.grid_y, api.waveletDenoising(model.grid_y),
-                         2, probe_seed=31, legacy_label_offset=offset)["score"]
+                         2, probe_seed=31, legacy_label_offset=not corrected_tuning)["score"]
     assert SURE(model, **settings).fun == pytest.approx(expected)
 
     class InlineTuner:

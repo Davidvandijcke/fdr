@@ -66,7 +66,7 @@ def waveletDenoising(y, wavelet : str = "db1"):
     
     
 def tune_func(config, tol, eps, f, repeats, level, grid_y, sigma_sq, R,
-              solver_options=None, probe_seed=None, legacy_label_offset=None):
+              solver_options=None, probe_seed=None, legacy_label_offset=True):
     #tune.utils.wait_for_gpu(target_util = 0.1, retry = 100)
     if torch.cuda.is_available(): # cuda gpus
         device_id = torch.cuda.current_device() 
@@ -105,7 +105,7 @@ def custom_loguniform(lower=0.001, upper=50, alpha=1.5, beta_b=1, size = 100):
     
 def SURE(model, maxiter = 100, R = 1, tuner = False, eps = 0.01, 
          wavelet = "db1", num_cpus = 4, num_gpus = 1, num_samples = 200, 
-         nu_min = 0.001, nu_max=1, lmbda_min=1, lmbda_max=500, probe_seed=None):
+         nu_min = 0.001, nu_max=1, lmbda_min=1, lmbda_max=500, probe_seed=None, corrected_predictions=False):
     """ 
 
     Args:
@@ -123,6 +123,9 @@ def SURE(model, maxiter = 100, R = 1, tuner = False, eps = 0.01,
         lmbda_min (int, optional): lower bound on the data term parameter. Defaults to 1.
         lmbda_max (int, optional): upper bound on the data term parameter. Defaults to 500.
 
+        corrected_predictions (bool, optional): Score the corrected response coordinates in SURE.
+            The default scores the original grid predictions for parameter selection.
+
     Returns:
         Ray ResultGrid with tuner=True, or SciPy OptimizeResult for the bounded local search.
         probe_seed fixes the finite-difference perturbations shared across candidates.
@@ -135,7 +138,7 @@ def SURE(model, maxiter = 100, R = 1, tuner = False, eps = 0.01,
                           legacy_jump_projection=getattr(model, "legacy_jump_projection", True),
                           step_safety=getattr(model, "step_safety", 1.0),
                           fused_intervals=getattr(model, "fused_intervals", False))
-    legacy_label_offset = getattr(model, "legacy_label_offset", True)
+    legacy_label_offset = not corrected_predictions
     if probe_seed is None:
         probe_seed = torch.randint(2**31-1, (), device="cpu").item()
 
@@ -197,7 +200,7 @@ def get_reporter(max_progress_rows=10, metric_column="custom_metric"):
     return reporter
 
 
-def SURE_objective_tune(theta, tol, eps, f, repeats, level, grid_y, sigma_sq, b, R, solver_options=None, legacy_label_offset=None):
+def SURE_objective_tune(theta, tol, eps, f, repeats, level, grid_y, sigma_sq, b, R, solver_options=None, legacy_label_offset=True):
     """Cell-mean MC-SURE with the same FDR solver for the base and each perturbation."""
     if R < 1 or eps <= 0 or tuple(b.shape) != tuple(f.shape)+(R,):
         raise ValueError("Supply one perturbation grid per probe and a positive epsilon")
