@@ -69,7 +69,7 @@ class FDR():
     legacy_label_offset : bool, optional
         Use the historical reconstruction, shifted upward by half a response
         level. By default this follows legacy_jump_projection for replay.
-        SURE uses the same reconstruction as prediction.
+        SURE selects parameters using the original grid coordinates by default.
 
     Example 
     -------
