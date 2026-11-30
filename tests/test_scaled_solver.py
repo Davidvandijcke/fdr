@@ -71,7 +71,7 @@ def test_threshold_surface_precedes_one_dimensional_marker_adjustment(monkeypatc
     x = np.linspace(0,1,129)
     model = FDR(10+7*x,x,level=16,resolution=1/8,nu=.002,pick_nu="MS",CI=False)
     normalized = np.array([.1,.1,.2,.45,.65,.65,.65,.65])
-    nodes = np.arange(1,17)/16
+    nodes = (np.arange(16)+.5)/16
     lift = (.5+8*(normalized[:,None]-nodes)).clip(0,1)[:,None,:]
     # Exercise run's readouts on a lift with three consecutive flagged edges.
     monkeypatch.setattr(model.model, "forward", lambda *a: (torch.tensor(lift),torch.tensor(0.),torch.tensor(0.),1))
@@ -135,3 +135,30 @@ def test_against_small_independent_conic_problem(dimension):
     feasible_u = np.minimum.accumulate(u,axis=-1)
     value = cp.Problem(cp.Maximize((coefficients@feasible_u.ravel())/k),constraints).solve(solver="CLARABEL")
     assert optimum-2.e-6 <= value <= optimum+2.e-5
+
+
+@pytest.mark.parametrize("levels", [5, 16, 32])
+def test_all_binary_transition_faces_are_reconstructed_at_the_fidelity_labels(levels):
+    from FDR.utils import isosurface
+    # One site for every representable binary transition, including both end faces.
+    faces = np.arange(1, levels)
+    lift = (np.arange(levels) < faces[:, None]).astype(float)[:, None, :]
+    grid = np.zeros((len(faces), 1))
+    np.testing.assert_allclose(isosurface(lift, levels, grid), faces/levels, atol=1e-15, rtol=0)
+    np.testing.assert_allclose(isosurface(lift, levels, grid, True), (faces+.5)/levels, atol=1e-15, rtol=0)
+
+
+@pytest.mark.parametrize("scripted", [False, True])
+def test_flat_binned_signal_on_response_label(scripted, monkeypatch):
+    import FDR.main as main
+    monkeypatch.setattr(main, "setDevice", lambda: torch.device("cpu"))
+    x = np.repeat(np.linspace(0, 1, 5), 2)
+    y = np.tile([10., 18.], 5)
+    model = FDR(y, x, grid_n=np.array([4]), level=16, lmbda=100., nu=.01,
+                tol=0., iter=400, CI=False, pick_nu="MS", scripted=scripted)
+    np.testing.assert_allclose(model.grid_y, .5)
+    result = model.run()
+    np.testing.assert_allclose(result["u_threshold"], 14., atol=1e-5, rtol=0)
+    assert not result["J"].any()
+    model.legacy_label_offset = True
+    np.testing.assert_allclose(model.run()["u"], 14.25, atol=1e-5, rtol=0)

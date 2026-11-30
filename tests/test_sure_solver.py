@@ -7,20 +7,20 @@ from FDR.primaldual_multi_scaled_tune import make_solver
 from FDR.utils import isosurface
 
 
-@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("legacy,offset", [(False, None), (True, None), (False, True), (True, False)])
 @pytest.mark.parametrize("scripted", [False, True])
-def test_sure_uses_same_solver_on_both_sides(legacy, scripted):
+def test_sure_uses_same_solver_on_both_sides(legacy, offset, scripted):
     f = torch.tensor([[.1],[.2],[.6],[.3],[.9]])
     grid, eps, sigma = f.numpy(), .01, .006
     repeats, levels, tol = torch.tensor(60), torch.tensor(6), torch.tensor(0.)
     pair = torch.tensor([3.,.04])
     probes = make_probes(f, 2, 7)
     options = dict(legacy_jump_projection=legacy, scripted=scripted, step_safety=.7)
-    computed = SURE_objective_tune(pair, tol, eps, f, repeats, levels, grid, sigma, probes, 2, options)
+    computed = SURE_objective_tune(pair, tol, eps, f, repeats, levels, grid, sigma, probes, 2, options, offset)
     model = make_solver(f.device, **options)
     def surface(data):
         v = model(data,repeats,levels,pair[0],pair[1],tol)[0]
-        return isosurface(v.numpy(),6,grid)
+        return isosurface(v.numpy(),6,grid,legacy if offset is None else offset)
     base = surface(f)
     divergences = []
     for probe in probes.unbind(dim=-1):
@@ -44,3 +44,31 @@ def test_local_search_and_ray_worker_on_cpu(monkeypatch):
             model.level,model.grid_y,.003,2)
     first = tune_func(*args,probe_seed=31)["score"]
     assert first == tune_func(*args,probe_seed=31)["score"]
+
+
+@pytest.mark.parametrize("offset", [False, True])
+def test_model_readout_passed_to_local_and_ray_sure(offset, monkeypatch):
+    import importlib
+    api = importlib.import_module("FDR.SURE")
+    monkeypatch.setattr("FDR.main.setDevice", lambda: torch.device("cpu"))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    x = np.linspace(0, 1, 49)
+    model = FDR(x*x, x, level=6, iter=25, resolution=.125, CI=False, legacy_label_offset=offset)
+    settings = dict(R=2, probe_seed=31, lmbda_min=4., lmbda_max=4., nu_min=.01, nu_max=.01)
+    expected = tune_func({"lmbda": 4., "nu": .01}, model.tol, .01, model.grid_y,
+                         model.iter, model.level, model.grid_y, api.waveletDenoising(model.grid_y),
+                         2, probe_seed=31, legacy_label_offset=offset)["score"]
+    assert SURE(model, **settings).fun == pytest.approx(expected)
+
+    class InlineTuner:
+        def __init__(self, trainable, **kwargs):
+            self.trainable = trainable
+
+        def fit(self):
+            return self.trainable({"lmbda": 4., "nu": .01})["score"]
+
+    monkeypatch.setattr(api.tune, "with_resources", lambda trainable, resources: trainable)
+    monkeypatch.setattr(api.tune, "Tuner", InlineTuner)
+    ray_settings = dict(settings, lmbda_max=8., nu_max=.02)
+    assert SURE(model, tuner=True, **ray_settings) == pytest.approx(expected)

@@ -66,7 +66,7 @@ def waveletDenoising(y, wavelet : str = "db1"):
     
     
 def tune_func(config, tol, eps, f, repeats, level, grid_y, sigma_sq, R,
-              solver_options=None, probe_seed=None):
+              solver_options=None, probe_seed=None, legacy_label_offset=None):
     #tune.utils.wait_for_gpu(target_util = 0.1, retry = 100)
     if torch.cuda.is_available(): # cuda gpus
         device_id = torch.cuda.current_device() 
@@ -86,7 +86,7 @@ def tune_func(config, tol, eps, f, repeats, level, grid_y, sigma_sq, R,
     theta = np.array([config['lmbda'], config['nu']])
 
     score = SURE_objective_tune(theta, tol=tol, eps=eps, f=f, repeats=repeats, 
-                    level=level, grid_y=grid_y, sigma_sq=sigma_sq, b=b, R=R, solver_options=solver_options)
+                    level=level, grid_y=grid_y, sigma_sq=sigma_sq, b=b, R=R, solver_options=solver_options, legacy_label_offset=legacy_label_offset)
     return {'score' : score}
 
 
@@ -135,6 +135,7 @@ def SURE(model, maxiter = 100, R = 1, tuner = False, eps = 0.01,
                           legacy_jump_projection=getattr(model, "legacy_jump_projection", True),
                           step_safety=getattr(model, "step_safety", 1.0),
                           fused_intervals=getattr(model, "fused_intervals", False))
+    legacy_label_offset = getattr(model, "legacy_label_offset", True)
     if probe_seed is None:
         probe_seed = torch.randint(2**31-1, (), device="cpu").item()
 
@@ -146,7 +147,7 @@ def SURE(model, maxiter = 100, R = 1, tuner = False, eps = 0.01,
         # The half-level readout is piecewise smooth. Use a bounded
         # derivative-free search with identical probes at every evaluation.
         return minimize(SURE_objective_tune, initial,
-                        args=(tol, eps, f, repeats, levels, model.grid_y, sigma_sq, probes, R, solver_options),
+                        args=(tol, eps, f, repeats, levels, model.grid_y, sigma_sq, probes, R, solver_options, legacy_label_offset),
                         bounds=((lmbda_min,lmbda_max),(nu_min,nu_max)), method="Powell",
                         options={"maxiter": maxiter})
     elif tuner:
@@ -165,7 +166,7 @@ def SURE(model, maxiter = 100, R = 1, tuner = False, eps = 0.01,
         trainable_with_resources = tune.with_resources(
             partial(tune_func, tol=model.tol, eps=eps, f=model.grid_y, repeats=model.iter, 
                     level=model.level, grid_y=model.grid_y, sigma_sq=sigma_sq, R=R,
-                    solver_options=solver_options, probe_seed=probe_seed),
+                    solver_options=solver_options, probe_seed=probe_seed, legacy_label_offset=legacy_label_offset),
             {"cpu": num_cpus, "gpu": num_gpus}
         )
                 # Start the Ray Tune run
@@ -196,7 +197,7 @@ def get_reporter(max_progress_rows=10, metric_column="custom_metric"):
     return reporter
 
 
-def SURE_objective_tune(theta, tol, eps, f, repeats, level, grid_y, sigma_sq, b, R, solver_options=None):
+def SURE_objective_tune(theta, tol, eps, f, repeats, level, grid_y, sigma_sq, b, R, solver_options=None, legacy_label_offset=None):
     """Cell-mean MC-SURE with the same FDR solver for the base and each perturbation."""
     if R < 1 or eps <= 0 or tuple(b.shape) != tuple(f.shape)+(R,):
         raise ValueError("Supply one perturbation grid per probe and a positive epsilon")
@@ -204,10 +205,12 @@ def SURE_objective_tune(theta, tol, eps, f, repeats, level, grid_y, sigma_sq, b,
     solver = make_solver(device, **(solver_options or {}))
     lam, nu = (torch.as_tensor(value, device=device, dtype=f.dtype) for value in theta)
     levels = int(level)
+    if legacy_label_offset is None:
+        legacy_label_offset = (solver_options or {}).get("legacy_jump_projection", False)
 
     def fit(grid):
         lift = solver(grid, repeats, level, lam, nu, tol)[0]
-        return isosurface(lift.detach().cpu().numpy(), levels, grid_y).ravel()
+        return isosurface(lift.detach().cpu().numpy(), levels, grid_y, legacy_label_offset).ravel()
 
     # Keep all operations on the caller's stream. The readout synchronizes
     # with the device before NumPy evaluates the squared loss and divergence.
