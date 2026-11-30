@@ -110,24 +110,25 @@ def arraysToTensors(y, iter, level, lmbda, nu, tol, device):
 
     return f, repeats, level, lmbda, nu, tol
     
-def isosurface(u, level, grid_y):
-
-    mask = (u[...,:-1] > 0.5) & (u[...,1:] <= 0.5)
-    # Find the indices of the first True value along the last dimension, and set all the following ones to False
-    mask[..., 1:] = (mask[..., 1:]) & (mask.cumsum(-1)[...,:-1] < 1)
-
-    uk0 = u[...,:-1][mask]
-    uk1 = u[...,1:][mask]
-    
-    # get the indices of the last dimension where mask is True
-    k = np.where(mask == True)[-1] + 1
-    
-    h_img = interpolate(k, uk0, uk1, level).reshape(grid_y.shape[:-1])
-    
-    return h_img
-
 def interpolate(k, uk0, uk1, l):
+    """Interpolate the half-level crossing given the left sample coordinate k/l."""
     return (k + (0.5 - uk0) / (uk1 - uk0)) / l
+
+
+def _reconstruct_surface(u, level, grid_y, legacy_label_offset, interpolate_at):
+    mask = (u[..., :-1] > 0.5) & (u[..., 1:] <= 0.5)
+    mask[..., 1:] &= mask.cumsum(-1)[..., :-1] < 1  # first downward crossing
+    indices = np.nonzero(mask)
+    # Difference i -> i+1 carries fidelity at (i+1)/S. Its two lift samples
+    # are centered at (i+0.5)/S and (i+1.5)/S.
+    left = indices[-1] + (1 if legacy_label_offset else 0.5)
+    result = interpolate_at(left, u[..., :-1][indices], u[..., 1:][indices], level)
+    return result.reshape(grid_y.shape[:-1])
+
+
+def isosurface(u, level, grid_y, legacy_label_offset=False):
+    return _reconstruct_surface(u, level, grid_y, legacy_label_offset, interpolate)
+
 
 def load_model(fn, device):
     model_bytes = get_data(__package__, 'models/' + fn)

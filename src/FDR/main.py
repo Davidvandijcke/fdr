@@ -1,7 +1,8 @@
 
 import numpy as np
 import torch
-from .utils import * 
+from .utils import *
+from .utils import _reconstruct_surface
 from sklearn.cluster import KMeans
 from scipy.spatial import cKDTree
 from .primaldual_multi_scaled_tune import PrimalDual, make_solver
@@ -65,6 +66,11 @@ class FDR():
         The number of GPUs to use for the primal-dual algorithm. Default is 1.
     
 
+    legacy_label_offset : bool, optional
+        Use the historical reconstruction, shifted upward by half a response
+        level. By default this follows legacy_jump_projection for replay.
+        SURE uses the same reconstruction as prediction.
+
     Example 
     -------
 
@@ -87,7 +93,7 @@ class FDR():
                  lmbda : float=1, nu : float=0.01, iter : int=1000, tol : float=5e-5, rectangle : bool=False, 
                  image : bool=False, resolution : float=None, grid_n : np.array=None,
                  scaled=True, scripted=False, average=False, CI=True, alpha=0.05, num_cpus=1, num_gpus=1,
-                 legacy_jump_projection=False, step_safety=1.0, fused_intervals=False) -> None:
+                 legacy_jump_projection=False, step_safety=1.0, fused_intervals=False, legacy_label_offset=None) -> None:
 
         self.device = setDevice()
         torch.set_grad_enabled(False)
@@ -126,6 +132,7 @@ class FDR():
         self.scripted = scripted
         self.scaled = scaled
         self.legacy_jump_projection = legacy_jump_projection
+        self.legacy_label_offset = legacy_jump_projection if legacy_label_offset is None else legacy_label_offset
         self.step_safety = step_safety
         self.fused_intervals = fused_intervals
         
@@ -248,26 +255,12 @@ class FDR():
         
 
         
-    @staticmethod
-    def interpolate(k, uk0, uk1, l):
-        return (k + (0.5 - uk0) / (uk1 - uk0)) / l
+    interpolate = staticmethod(interpolate)
 
     def isosurface(self, u):
+        return isosurface(u, self.level, self.grid_y,
+                  legacy_label_offset=getattr(self, "legacy_label_offset", True))
 
-        mask = (u[...,:-1] > 0.5) & (u[...,1:] <= 0.5)
-        # Find the indices of the first True value along the last dimension, and set all the following ones to False
-        mask[..., 1:] = (mask[..., 1:]) & (mask.cumsum(-1)[...,:-1] < 1)
-
-        uk0 = u[...,:-1][mask]
-        uk1 = u[...,1:][mask]
-        
-        # get the indices of the last dimension where mask is True
-        k = np.where(mask == True)[-1] + 1
-        
-        h_img = self.interpolate(k, uk0, uk1, self.level).reshape(self.grid_y.shape[:-1])
-        
-        return h_img
-    
     def k_means_boundary(self):
         # histogram of gradient norm
         test = np.linalg.norm(self.forward_differences(self.mIn, D = len(self.mIn.shape)), axis = 0)
@@ -500,7 +493,8 @@ class FDR():
         model = FDR(Y_1, X_1, level = self.level, lmbda = self.lmbda, nu = self.nu, iter = self.iter, tol = self.tol, resolution=self.resolution,
             pick_nu = self.pick_nu, scaled = self.scaled, scripted = self.scripted, rectangle = self.rectangle, average=self.average, CI=False, 
             grid_n = self.grid_n, legacy_jump_projection=getattr(self, "legacy_jump_projection", True),
-            step_safety=getattr(self, "step_safety", 1.0), fused_intervals=getattr(self, "fused_intervals", False))
+            step_safety=getattr(self, "step_safety", 1.0), fused_intervals=getattr(self, "fused_intervals", False),
+            legacy_label_offset=getattr(self, "legacy_label_offset", True))
 
         self.u_cs = model.run()['u']
 
@@ -511,7 +505,8 @@ class FDR():
         model_temp = FDR(Y_2, X_2, level = self.level, lmbda = self.lmbda, nu = self.nu, iter = self.iter, tol = self.tol, resolution=self.resolution,
             pick_nu = self.pick_nu, scaled = self.scaled, scripted = self.scripted, rectangle = self.rectangle, average=self.average, CI=False,
             grid_n = self.grid_n, legacy_jump_projection=getattr(self, "legacy_jump_projection", True),
-            step_safety=getattr(self, "step_safety", 1.0), fused_intervals=getattr(self, "fused_intervals", False))
+            step_safety=getattr(self, "step_safety", 1.0), fused_intervals=getattr(self, "fused_intervals", False),
+            legacy_label_offset=getattr(self, "legacy_label_offset", True))
 
 
         grid_x_reshaped = model.grid_x.reshape(-1, model.grid_x.shape[-1])[:,::-1]
@@ -612,7 +607,8 @@ class FDR():
                 model_temp = FDR(Y_star, X_star, level = model.level, lmbda = model.lmbda, nu = model.nu, iter = model.iter, tol = model.tol, resolution=model.resolution,
                     pick_nu = model.pick_nu, scaled = model.scaled, scripted = model.scripted, rectangle = model.rectangle, average=model.average, CI=False, 
                     grid_n = model.grid_n, legacy_jump_projection=getattr(model, "legacy_jump_projection", True),
-                    step_safety=getattr(model, "step_safety", 1.0), fused_intervals=getattr(model, "fused_intervals", False))
+                    step_safety=getattr(model, "step_safety", 1.0), fused_intervals=getattr(model, "fused_intervals", False),
+                    legacy_label_offset=getattr(model, "legacy_label_offset", True))
                 results = model_temp.run()
                 print(f"Done with trial {s}")
                 res[j,...] = results['u'] 
